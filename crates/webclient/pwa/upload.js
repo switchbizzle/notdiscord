@@ -144,5 +144,7 @@ window.ndUpload = (() => {
     });
   }
 
-  return { stage, stagedInfo, send, progress, discard };
+  // stageFile: a File made in the page (camera.js's photo) staged the same
+  // way as a paste, so it opens the same preview sheet.
+  return { stage, stagedInfo, send, progress, discard, stageFile: stageExternal };
 })();

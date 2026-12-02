@@ -1,5 +1,17 @@
 [
   {
+    "version": "0.99.12",
+    "date": "2026-12-02",
+    "changes": [
+      "😀 The web app's smiley opens emoji now, not stickers (Jon) — the whole set a phone keyboard has, with search and your recent picks up front. Picks land where your cursor is and the panel stays open, so you can tap out a row. Stickers and GIFs are tabs beside it",
+      "📎 The + panel is five icons in a row: no title, labels or small print (Jon). Sticker, GIF and Camera have a back arrow to it now, instead of closing and starting over",
+      "📷 Camera works on a computer (Jon). It opened a file dialog; now it's your webcam with a live preview, a picker if you have more than one camera, and a shutter. On a phone it still opens the camera app",
+      "🖼️ Double-click a picture in the viewer for full screen — the whole photo as big as the screen allows, never stretched (Jon). Double-click, Escape or Backspace brings you back; arrow keys page through. There's a Full screen button too, for phones",
+      "🔍 Back from search returns to the channel you were reading, instead of a blank page (Jon)",
+      "🗂️ On a wide window, the channel list folds away to give the conversation the room — the button where Members used to be. The channel's own header still has Members; a phone keeps both. The rail brings the list back (Jon)"
+    ]
+  },
+  {
     "version": "0.99.11",
     "date": "2026-11-18",
     "changes": [

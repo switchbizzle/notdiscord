@@ -42,3 +42,11 @@ web-sys = { version = "0.3", features = [
     "Node",
     "HtmlHeadElement",
 ] }
+
+# The emoji picker's table is generated from this at build time (build.rs),
+# so the wasm carries a compact list instead of the crate's full data.
+[build-dependencies]
+emojis = "0.9.1"
+
+[dev-dependencies]
+emojis = "0.9.1"

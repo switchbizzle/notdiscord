@@ -47,6 +47,10 @@ pub fn icon_svg(name: &str) -> &'static str {
         "link" => include_str!("../../client/assets/icons/link.svg"),
         "tag" => include_str!("../../client/assets/icons/tag.svg"),
         "power" => include_str!("../../client/assets/icons/power.svg"),
+        "sidebar" => include_str!("../../client/assets/icons/sidebar.svg"),
+        "user-plus" => include_str!("../../client/assets/icons/user-plus.svg"),
+        "user-check" => include_str!("../../client/assets/icons/user-check.svg"),
+        "users" => include_str!("../../client/assets/icons/users.svg"),
         _ => "",
     }
 }
