@@ -814,11 +814,18 @@ select.text-input { appearance: none; background: var(--n-900); }
     display: flex; align-items: center; justify-content: center;
 }
 .quick-react:active { background: var(--accent-900); }
+/* A message's actions: one row, icon over word, the same tiles as the
+ * reactions above them (Jon). Five fit a phone; fewer just get wider. */
+.action-row { display: flex; gap: 8px; }
 .sheet-action {
-    display: flex; align-items: center; gap: 12px; width: 100%;
-    min-height: 48px; padding: 12px 6px; text-align: left; font-size: 14.5px;
+    flex: 1 1 0; min-width: 0; min-height: 62px; padding: 9px 2px 8px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+    border: 1px solid var(--n-800); background: var(--n-900); border-radius: var(--r-md);
+    font-size: 12px; color: var(--n-300); text-align: center;
 }
+.sheet-action span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sheet-action .icon { color: var(--n-400); }
+.sheet-action:active { background: var(--accent-900); }
 .sheet-action.danger, .sheet-action.danger .icon { color: var(--danger); }
 /* The attach row: five icons, no words (Jon). Each still says what it is
  * on hover and to a screen reader. */
@@ -1117,6 +1124,8 @@ select.text-input { appearance: none; background: var(--n-900); }
         padding: 14px 6px 10px;
         border-top: 0; border-right: 1px solid var(--n-900);
     }
+    .rail-fold { padding-bottom: 10px; margin-bottom: 2px; border-bottom: 1px solid var(--n-900); border-radius: 0; }
+    .rail-fold.open { color: var(--n-500); }
     .app-body { flex-direction: row; }
     .screen { flex: 0 0 330px; border-right: 1px solid var(--n-900); animation: none; }
     /* No notch to duck under on a desk. */
@@ -1181,10 +1190,13 @@ select.text-input { appearance: none; background: var(--n-900); }
     .msg-hover button:hover { background: var(--n-900); color: var(--text); }
     .msg-hover button.danger:hover { color: var(--danger); }
     .hbtn:hover, .cbtn:hover, .minibtn:hover, .mbtn:hover, .chan-row:hover,
-    .dm-row:hover, .row-card:hover, .sheet-action:hover, .mention-row:hover,
-    .attach-opt:hover, .quick-react:hover, .load-older:hover, .emoji-cell:hover, .sheet-back:hover,
+    .dm-row:hover, .row-card:hover, .mention-row:hover,
+    .attach-opt:hover, .load-older:hover, .emoji-cell:hover, .sheet-back:hover,
     .logout-btn:hover, .queue-shuffle:hover, .btn-quiet:hover { background: var(--n-900); }
     .emoji-cat:hover { filter: none; opacity: 1; }
+    .sheet-action:hover, .quick-react:hover { border-color: var(--n-600); color: var(--text); }
+    .sheet-action:hover .icon { color: var(--text); }
+    .sheet-action.danger:hover, .sheet-action.danger:hover .icon { color: var(--danger); border-color: var(--danger); }
     .picker-tab:hover { color: var(--text); }
     .row-card.picked:hover { background: color-mix(in srgb, var(--accent) 16%, var(--n-900)); }
     .search-hit:hover { background: var(--n-800); }

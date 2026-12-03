@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.99.13",
+    "date": "2026-12-03",
+    "changes": [
+      "↩️ Back remembers where you've been (Jon). Go from one channel to another and Back takes you to the first; open a search result and Back returns to the results; leave Settings and you're back in the conversation you came from. The browser's back button, a mouse's back button and Android's back gesture walk the same path",
+      "💬 A message's actions sit in one row now, icon over word, under the quick reactions (Jon)",
+      "🗂️ The button that folds the channel list away lives at the top of the rail and stays there (Jon). It used to sit in the list's header and jump to the rail once the list was gone"
+    ]
+  },
+  {
     "version": "0.99.12",
     "date": "2026-12-02",
     "changes": [

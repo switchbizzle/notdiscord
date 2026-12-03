@@ -130,6 +130,61 @@ fn camera_stop() {
     let _ = camera_stop_js();
 }
 
+// Back through where you've been (pwa/nav.js): the trail lives in the app,
+// and nav.js mirrors it into browser history so the browser's back button,
+// a mouse's thumb button and Android's back gesture walk it too. `catch`
+// for the same reason as ndCamera.
+#[wasm_bindgen(js_namespace = ndNav)]
+extern "C" {
+    #[wasm_bindgen(catch, js_name = push)]
+    fn nav_push_js(depth: u32) -> Result<(), wasm_bindgen::JsValue>;
+    #[wasm_bindgen(catch, js_name = settle)]
+    fn nav_settle_js(depth: u32) -> Result<(), wasm_bindgen::JsValue>;
+    #[wasm_bindgen(catch, js_name = landed)]
+    fn nav_landed_js() -> Result<u32, wasm_bindgen::JsValue>;
+}
+
+/// A screen Back can return to: the overlay that was up and, for a channel
+/// or its Files, which channel. Back used to just close whatever was open
+/// (Jon: "the back button not remember history").
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Place {
+    overlay: Option<&'static str>,
+    channel: Option<i64>,
+}
+
+impl Place {
+    fn new(overlay: Option<&'static str>, selected: Option<i64>) -> Self {
+        // Only these two belong to a channel; search or settings look the
+        // same whichever one is selected underneath.
+        let channel = match overlay {
+            Some("channel" | "files") => selected,
+            _ => None,
+        };
+        Place { overlay, channel }
+    }
+}
+
+/// Moving from `from` to `to`: the trail gains `from`, unless that isn't a
+/// move at all (tapping the channel you're already reading).
+fn step_in(trail: &mut Vec<Place>, from: Place, to: Place) -> bool {
+    if from == to {
+        return false;
+    }
+    trail.push(from);
+    true
+}
+
+/// The browser is now `depth` steps into the trail: drop everything past
+/// it, and say where that lands. None when there was nothing to drop.
+fn unwind(trail: &mut Vec<Place>, depth: usize) -> Option<Place> {
+    let mut landed = None;
+    while trail.len() > depth {
+        landed = trail.pop();
+    }
+    landed
+}
+
 /// Copy a picture to the clipboard from the viewer, and say how it went.
 /// Called straight from the tap: Safari only lets a clipboard write start
 /// inside one.
@@ -1184,6 +1239,7 @@ fn App() -> Element {
         document::Script { src: "/app/sheetdrag.js" }
         document::Script { src: "/app/copyimage.js" }
         document::Script { src: "/app/camera.js" }
+        document::Script { src: "/app/nav.js" }
         // Notices when a newer build is on the server and reloads, because an
         // installed app otherwise runs whatever it booted with forever.
         document::Script { src: "/app/freshen.js" }
@@ -1523,9 +1579,8 @@ fn Main(session: Signal<Option<api::Session>>) -> Element {
     // there: Sticker or GIF picked off the attach row used to be a dead end
     // you could only close and start over from (Jon).
     let mut sheet_back = use_signal(|| None::<&'static str>);
-    // What search was opened over. On a wide screen that's the channel you
-    // were reading, and Back used to drop you on an empty stage (Jon).
-    let mut search_from = use_signal(|| None::<&'static str>);
+    // Where you came from, newest last: what Back walks (see `Place`).
+    let mut trail = use_signal(Vec::<Place>::new);
     // Wide layout only: the middle pane folded away (Jon).
     let mut pane_shut = use_signal(load_pane_shut);
     // The photo viewer filling the screen, toggled by a double-click (Jon).
@@ -1759,7 +1814,21 @@ fn Main(session: Signal<Option<api::Session>>) -> Element {
         });
     };
 
-    let mut open_channel = move |channel: Channel| {
+    // Where the screen is now, as Back would come back to it.
+    let here = move || Place::new(*overlay.peek(), selected.peek().as_ref().map(|c: &Channel| c.id));
+    // Note a move to `to` on the trail, and in the browser's history so its
+    // back button has a step to take. Every way onto a screen comes through
+    // here except Back itself.
+    let mut record = move |to: Place| {
+        if step_in(&mut trail.write(), here(), to) {
+            let _ = nav_push_js(trail.peek().len() as u32);
+        }
+    };
+    // `recorded` is false only when Back is the one opening it.
+    let mut show_channel = move |channel: Channel, recorded: bool| {
+        if recorded {
+            record(Place::new(Some("channel"), Some(channel.id)));
+        }
         let id = channel.id;
         // Where you left off, taken now: the load below marks the channel
         // read, and after that the server no longer remembers.
@@ -1843,6 +1912,7 @@ fn Main(session: Signal<Option<api::Session>>) -> Element {
             }
         });
     };
+    let mut open_channel = move |channel: Channel| show_channel(channel, true);
 
     // Initial load: channels + members; auto-open the first text channel.
     use_effect(move || {
@@ -1941,6 +2011,7 @@ fn Main(session: Signal<Option<api::Session>>) -> Element {
         match target {
             // Already here: no reload, just find the message.
             Some(message_id) if selected.peek().as_ref().map(|c: &Channel| c.id) == Some(channel_id) => {
+                record(Place::new(Some("channel"), Some(channel_id)));
                 overlay.set(Some("channel"));
                 jump_to_message(channel_id, message_id);
             }
@@ -2543,6 +2614,7 @@ fn Main(session: Signal<Option<api::Session>>) -> Element {
                         call_since.set(now_ms());
                         call_secs.set(0);
                         call_open.set(true);
+                        record(Place::new(None, None));
                         overlay.set(None);
                         volumes.set(HashMap::new());
                         ws.send(ClientEvent::VoiceState {
@@ -2842,6 +2914,100 @@ fn Main(session: Signal<Option<api::Session>>) -> Element {
         }
     };
 
+    // Onto a screen that isn't a channel (search, settings, profile, files,
+    // or back to the channel from its files), noting where you were.
+    let mut go = move |to: &'static str| {
+        record(Place::new(Some(to), selected.peek().as_ref().map(|c: &Channel| c.id)));
+        overlay.set(Some(to));
+    };
+    // The Files screen's list, for the selected channel.
+    let mut load_files = move || {
+        let Some(channel) = selected.peek().clone() else { return };
+        files.set(Vec::new());
+        files_loading.set(true);
+        spawn(async move {
+            match api::channel_files(&sess(), channel.id).await {
+                Ok(list) => files.set(list),
+                Err(e) => status.set(e),
+            }
+            files_loading.set(false);
+        });
+    };
+    // Put a place from the trail back on screen. Search keeps what it found,
+    // so a result you opened is one Back away from the rest of them.
+    let mut restore = move |place: Place| {
+        close_sheet();
+        if lightbox.peek().is_some() {
+            close_viewer();
+        }
+        let Some(id) = place.channel else {
+            overlay.set(place.overlay);
+            return;
+        };
+        // Deleted or locked since: nothing to go back to.
+        let Some(channel) = channels.peek().iter().find(|c| c.id == id && !c.locked).cloned() else {
+            overlay.set(None);
+            return;
+        };
+        if selected.peek().as_ref().map(|c: &Channel| c.id) != Some(id) {
+            show_channel(channel, false);
+        }
+        overlay.set(place.overlay);
+        if place.overlay == Some("files") {
+            load_files();
+        }
+    };
+    // The app's own Back arrow: one step, and the browser comes along so its
+    // back button doesn't then take the same step twice.
+    let mut go_back = move || {
+        let landed = trail.write().pop();
+        let _ = nav_settle_js(trail.peek().len() as u32);
+        match landed {
+            Some(place) => restore(place),
+            None => overlay.set(None),
+        }
+    };
+    // The browser stepped back or forward: its button, a mouse's thumb
+    // button, Android's back gesture. nav.js clicks the hook below.
+    let mut browser_moved = move || {
+        let Ok(depth) = nav_landed_js() else { return };
+        let depth = depth as usize;
+        let len = trail.peek().len();
+        if depth > len {
+            // Forward, or an entry left from before a reload: there's
+            // nothing ahead, so the browser comes back to where the app is.
+            let _ = nav_settle_js(len as u32);
+            return;
+        }
+        if depth == len {
+            return;
+        }
+        // Something on top of the screen closes first, the way Back works
+        // on any phone, and the step the browser took is put back.
+        if depth + 1 == len {
+            let on_top = if lightbox.peek().is_some() {
+                close_viewer();
+                true
+            } else if sheet.peek().is_some() {
+                close_sheet();
+                true
+            } else if *call_open.peek() {
+                call_open.set(false);
+                true
+            } else {
+                false
+            };
+            if on_top {
+                let _ = nav_push_js(len as u32);
+                return;
+            }
+        }
+        let landed = unwind(&mut trail.write(), depth);
+        if let Some(place) = landed {
+            restore(place);
+        }
+    };
+
     let mut send_staged = move |_| {
         if uploading() {
             return;
@@ -2970,6 +3136,13 @@ fn Main(session: Signal<Option<api::Session>>) -> Element {
 
     rsx! {
         div { class: "app",
+            // Invisible. pwa/nav.js clicks it when the browser's back or
+            // forward moves through the trail.
+            button {
+                id: "nd-back-hook",
+                style: "display: none",
+                onclick: move |_| browser_moved(),
+            }
             // Connection state is a small pill near the top that covers
             // nothing; a one-off message is a toast at the bottom that goes
             // away by itself. Both float over everything, or the first
@@ -3000,17 +3173,14 @@ fn Main(session: Signal<Option<api::Session>>) -> Element {
                                 onclick: move |_| {
                                     query.set(String::new());
                                     results.set(Vec::new());
-                                    search_from.set(*overlay.peek());
-                                    overlay.set(Some("search"));
+                                    go("search");
                                 },
                                 Icon { name: "search", size: 19 }
                             }
-                            // Wide: the channel header already has Members,
-                            // so this spot folds the pane away instead (Jon).
-                            // A phone sees one screen at a time and keeps both.
-                            if desktop() {
-                                PaneToggle { pane_shut }
-                            } else {
+                            // Wide: the channel header already has Members
+                            // (Jon). A phone sees one screen at a time and
+                            // keeps both.
+                            if !desktop() {
                                 button {
                                     class: "hbtn",
                                     aria_label: "Members",
@@ -3162,9 +3332,6 @@ fn Main(session: Signal<Option<api::Session>>) -> Element {
                                     if in_call { "you're in {call_name}" } else { "nobody's waiting for you" }
                                 }
                             }
-                            if desktop() {
-                                PaneToggle { pane_shut }
-                            }
                         }
                         div { class: "scroll grow",
                             style: "padding: 4px 12px 14px; display: flex; flex-direction: column; gap: 10px",
@@ -3266,9 +3433,6 @@ fn Main(session: Signal<Option<api::Session>>) -> Element {
                             div { class: "grow",
                                 div { class: "screen-title", "Music" }
                                 div { class: "screen-sub", "you're the remote" }
-                            }
-                            if desktop() {
-                                PaneToggle { pane_shut }
                             }
                         }
                         div { class: "scroll grow", style: "padding: 4px 12px 14px",
@@ -3491,9 +3655,6 @@ fn Main(session: Signal<Option<api::Session>>) -> Element {
                                                 }
                                             }
                                         }
-                                        if desktop() {
-                                            PaneToggle { pane_shut }
-                                        }
                                     }
                                 }
                             }
@@ -3549,7 +3710,7 @@ fn Main(session: Signal<Option<api::Session>>) -> Element {
                                                 .unwrap_or_default(),
                                         );
                                         profile_saved.set(false);
-                                        overlay.set(Some("profile"));
+                                        go("profile");
                                         load_profile();
                                     },
                                     "Edit profile"
@@ -3565,7 +3726,7 @@ fn Main(session: Signal<Option<api::Session>>) -> Element {
                                         pw_new.set(String::new());
                                         pw_confirm.set(String::new());
                                         pw_message.set((String::new(), false));
-                                        overlay.set(Some("settings"));
+                                        go("settings");
                                         load_notify();
                                     },
                                     "Settings"
@@ -3585,7 +3746,7 @@ fn Main(session: Signal<Option<api::Session>>) -> Element {
                                         pw_new.set(String::new());
                                         pw_confirm.set(String::new());
                                         pw_message.set((String::new(), false));
-                                        overlay.set(Some("settings"));
+                                        go("settings");
                                         load_notify();
                                     },
                                     span { class: "row-label", "Notifications" }
@@ -3657,13 +3818,13 @@ fn Main(session: Signal<Option<api::Session>>) -> Element {
                             button {
                                 class: "hbtn",
                                 aria_label: "Back",
-                                onclick: move |_| overlay.set(None),
-                                // Backing out only closes the screen: the
-                                // channel stays selected, so its half-typed
-                                // message stays in the composer where it
-                                // belongs. Parking it here as well would let
-                                // the next `open_channel` re-park the emptied
-                                // composer over the copy this just saved.
+                                onclick: move |_| go_back(),
+                                // Back to wherever you were before this
+                                // (Jon). Leaving for somewhere that isn't a
+                                // channel keeps this one selected, so its
+                                // half-typed message stays in the composer
+                                // where it belongs; landing on another
+                                // channel parks it the way a tap would.
                                 Icon { name: "chevron-left", size: 20 }
                             }
                             div { class: "chan-head-main",
@@ -3704,17 +3865,10 @@ fn Main(session: Signal<Option<api::Session>>) -> Element {
                                 class: "hbtn",
                                 aria_label: "Files",
                                 onclick: move |_| {
-                                    let Some(channel) = selected.peek().clone() else { return };
-                                    files.set(Vec::new());
-                                    files_loading.set(true);
-                                    overlay.set(Some("files"));
-                                    spawn(async move {
-                                        match api::channel_files(&sess(), channel.id).await {
-                                            Ok(list) => files.set(list),
-                                            Err(e) => status.set(e),
-                                        }
-                                        files_loading.set(false);
-                                    });
+                                    if selected.peek().is_some() {
+                                        go("files");
+                                        load_files();
+                                    }
                                 },
                                 Icon { name: "file", size: 18 }
                             }
@@ -4066,7 +4220,7 @@ fn Main(session: Signal<Option<api::Session>>) -> Element {
                                     button {
                                         class: "hbtn",
                                         aria_label: "Back",
-                                        onclick: move |_| overlay.set(Some("channel")),
+                                        onclick: move |_| go_back(),
                                         Icon { name: "chevron-left", size: 20 }
                                     }
                                     div { class: "chan-head-main",
@@ -4123,7 +4277,7 @@ fn Main(session: Signal<Option<api::Session>>) -> Element {
                                                             class: "hbtn",
                                                             aria_label: "Jump to message",
                                                             onclick: move |_| {
-                                                                overlay.set(Some("channel"));
+                                                                go("channel");
                                                                 jump_to_message(channel_id, message_id);
                                                             },
                                                             Icon { name: "reply", size: 16 }
@@ -4145,7 +4299,7 @@ fn Main(session: Signal<Option<api::Session>>) -> Element {
                             button {
                                 class: "hbtn",
                                 aria_label: "Back",
-                                onclick: move |_| overlay.set(search_from()),
+                                onclick: move |_| go_back(),
                                 Icon { name: "chevron-left", size: 20 }
                             }
                             input {
@@ -4206,7 +4360,6 @@ fn Main(session: Signal<Option<api::Session>>) -> Element {
                                                     if let Some(channel) =
                                                         channels.peek().iter().find(|c| c.id == target).cloned()
                                                     {
-                                                        overlay.set(None);
                                                         open_channel(channel);
                                                     }
                                                 },
@@ -4236,7 +4389,7 @@ fn Main(session: Signal<Option<api::Session>>) -> Element {
                             button {
                                 class: "hbtn",
                                 aria_label: "Back",
-                                onclick: move |_| overlay.set(None),
+                                onclick: move |_| go_back(),
                                 Icon { name: "chevron-left", size: 20 }
                             }
                             div { class: "overlay-title", "Settings" }
@@ -4601,7 +4754,7 @@ fn Main(session: Signal<Option<api::Session>>) -> Element {
                             button {
                                 class: "hbtn",
                                 aria_label: "Back",
-                                onclick: move |_| overlay.set(None),
+                                onclick: move |_| go_back(),
                                 Icon { name: "chevron-left", size: 20 }
                             }
                             div { class: "overlay-title", "Edit profile" }
@@ -4763,17 +4916,26 @@ fn Main(session: Signal<Option<api::Session>>) -> Element {
             // ---------------- tabs ----------------
             if (over.is_none() || desktop()) && !call_open() {
                 nav { class: "tabbar",
-                    // The folded pane's way back, where the eye goes first.
-                    if desktop() && pane_shut() {
-                        button {
-                            class: "tabbtn",
-                            aria_label: "Show sidebar",
-                            title: "Show sidebar",
-                            onclick: move |_| {
-                                pane_shut.set(false);
-                                save_pane_shut(false);
-                            },
-                            span { class: "tabpill", Icon { name: "sidebar", size: 20 } }
+                    // Folds the middle pane away and brings it back (Jon:
+                    // "minimize the in-between section"). Always here at the
+                    // top of the rail: it used to sit in each pane's header
+                    // and hop to the rail once the pane was gone (Jon).
+                    if desktop() {
+                        {
+                            let shut = pane_shut();
+                            let label = if shut { "Show sidebar" } else { "Hide sidebar" };
+                            rsx! {
+                                button {
+                                    class: if shut { "tabbtn rail-fold" } else { "tabbtn rail-fold open" },
+                                    aria_label: label,
+                                    title: label,
+                                    onclick: move |_| {
+                                        pane_shut.set(!shut);
+                                        save_pane_shut(!shut);
+                                    },
+                                    span { class: "tabpill", Icon { name: "sidebar", size: 20 } }
+                                }
+                            }
                         }
                     }
                     button {
@@ -5728,25 +5890,6 @@ fn Main(session: Signal<Option<api::Session>>) -> Element {
     }
 }
 
-/// Folds the wide layout's middle pane away (Jon: "minimize the in-between
-/// section"). Any rail tab brings it back, and so does the button the rail
-/// grows while it's folded.
-#[component]
-fn PaneToggle(mut pane_shut: Signal<bool>) -> Element {
-    rsx! {
-        button {
-            class: "hbtn",
-            aria_label: "Hide sidebar",
-            title: "Hide sidebar",
-            onclick: move |_| {
-                pane_shut.set(true);
-                save_pane_shut(true);
-            },
-            Icon { name: "sidebar", size: 18 }
-        }
-    }
-}
-
 #[component]
 fn Avatar(user: User, #[props(default = "")] variant: &'static str) -> Element {
     let hue = (user.id * 137) % 360;
@@ -6336,61 +6479,65 @@ fn MessageRow(msg: Message, compact: bool, failed: bool, me_id: i64, me_admin: b
                                     }
                                 }
                             }
-                            button {
-                                class: "sheet-action",
-                                onclick: move |_| {
-                                    actions_open.set(false);
-                                    replying.set(Some(for_reply.clone()));
-                                },
-                                Icon { name: "reply", size: 18 }
-                                span { class: "grow", "Reply" }
-                            }
-                            button {
-                                class: "sheet-action",
-                                onclick: move |_| {
-                                    actions_open.set(false);
-                                    copy_text(&to_copy);
-                                },
-                                Icon { name: "copy", size: 18 }
-                                span { class: "grow", "Copy text" }
-                            }
-                            button {
-                                class: "sheet-action",
-                                onclick: move |_| {
-                                    actions_open.set(false);
-                                    let public = public_url.and_then(|p| p.0());
-                                    copy_text(&shared::message_link(
-                                        &permalink_base(&public),
-                                        channel_id,
-                                        msg_id,
-                                    ));
-                                },
-                                Icon { name: "link", size: 18 }
-                                span { class: "grow", "Copy link" }
-                            }
-                            if mine {
+                            // Side by side, icon over word, under the
+                            // reactions they sit beneath (Jon).
+                            div { class: "action-row",
                                 button {
                                     class: "sheet-action",
                                     onclick: move |_| {
                                         actions_open.set(false);
-                                        confirming_delete.set(false);
-                                        editing.set(Some(original.clone()));
-                                        focus_editor(msg_id);
+                                        replying.set(Some(for_reply.clone()));
                                     },
-                                    Icon { name: "edit", size: 18 }
-                                    span { class: "grow", "Edit" }
+                                    Icon { name: "reply", size: 18 }
+                                    span { "Reply" }
                                 }
-                            }
-                            if mine || me_admin {
                                 button {
-                                    class: "sheet-action danger",
+                                    class: "sheet-action",
                                     onclick: move |_| {
                                         actions_open.set(false);
-                                        editing.set(None);
-                                        confirming_delete.set(true);
+                                        copy_text(&to_copy);
                                     },
-                                    Icon { name: "trash", size: 18 }
-                                    span { class: "grow", "Delete" }
+                                    Icon { name: "copy", size: 18 }
+                                    span { "Copy text" }
+                                }
+                                button {
+                                    class: "sheet-action",
+                                    onclick: move |_| {
+                                        actions_open.set(false);
+                                        let public = public_url.and_then(|p| p.0());
+                                        copy_text(&shared::message_link(
+                                            &permalink_base(&public),
+                                            channel_id,
+                                            msg_id,
+                                        ));
+                                    },
+                                    Icon { name: "link", size: 18 }
+                                    span { "Copy link" }
+                                }
+                                if mine {
+                                    button {
+                                        class: "sheet-action",
+                                        onclick: move |_| {
+                                            actions_open.set(false);
+                                            confirming_delete.set(false);
+                                            editing.set(Some(original.clone()));
+                                            focus_editor(msg_id);
+                                        },
+                                        Icon { name: "edit", size: 18 }
+                                        span { "Edit" }
+                                    }
+                                }
+                                if mine || me_admin {
+                                    button {
+                                        class: "sheet-action danger",
+                                        onclick: move |_| {
+                                            actions_open.set(false);
+                                            editing.set(None);
+                                            confirming_delete.set(true);
+                                        },
+                                        Icon { name: "trash", size: 18 }
+                                        span { "Delete" }
+                                    }
                                 }
                             }
                         }
@@ -6502,5 +6649,47 @@ mod tests {
         for drawn in ["🏁", "🚩", "🏴", "🏳️‍🌈", "🏴‍☠️"] {
             assert!(!is_country_flag(drawn), "{drawn}");
         }
+    }
+
+    fn chan(id: i64) -> Place {
+        Place::new(Some("channel"), Some(id))
+    }
+
+    #[test]
+    fn back_walks_channel_to_channel_the_way_you_came() {
+        // Jon's case: #general, then #feature-requests from the pane, then
+        // search, then a result. Back used to drop him on an empty stage.
+        let mut trail = Vec::new();
+        let list = Place::new(None, Some(1));
+        let search = Place::new(Some("search"), Some(2));
+        assert!(step_in(&mut trail, list, chan(1)));
+        assert!(step_in(&mut trail, chan(1), chan(2)));
+        assert!(step_in(&mut trail, chan(2), search));
+        assert!(step_in(&mut trail, search, chan(7)));
+        assert_eq!(trail.len(), 4);
+        assert_eq!(unwind(&mut trail, 3), Some(Place::new(Some("search"), None)));
+        assert_eq!(unwind(&mut trail, 2), Some(chan(2)));
+        assert_eq!(unwind(&mut trail, 1), Some(chan(1)));
+        assert_eq!(unwind(&mut trail, 0), Some(Place::new(None, None)));
+        assert_eq!(unwind(&mut trail, 0), None);
+    }
+
+    #[test]
+    fn tapping_where_you_already_are_is_not_a_step() {
+        let mut trail = Vec::new();
+        assert!(!step_in(&mut trail, chan(3), chan(3)));
+        assert!(trail.is_empty());
+        // Files belongs to its channel; search doesn't care which is open.
+        assert_ne!(Place::new(Some("files"), Some(3)), Place::new(Some("files"), Some(4)));
+        assert_eq!(Place::new(Some("settings"), Some(3)), Place::new(Some("settings"), Some(4)));
+    }
+
+    #[test]
+    fn a_long_press_on_the_browsers_back_lands_several_steps_back() {
+        let mut trail = vec![Place::new(None, None), chan(1), chan(2), chan(3)];
+        assert_eq!(unwind(&mut trail, 1), Some(chan(1)));
+        assert_eq!(trail, vec![Place::new(None, None)]);
+        // Already there: nothing moves.
+        assert_eq!(unwind(&mut trail, 1), None);
     }
 }
